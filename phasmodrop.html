@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Phasmo Jump Game Overlay</title>
+  <style>
+    :root{
+      --bg:#0b0f14;
+      --panel:#121821cc;
+      --panel-opaque:#121821;
+      --accent:#7bd6ff;
+      --accent-2:#9ef7c1;
+      --text:#e9f1fd;
+      --muted:#a8b3c7;
+      --win:#7cff8a;
+      --lose:#f87171;
+      --shadow:0 8px 28px rgba(0,0,0,.45);
+    }
+    html, body { width:100%; height:100%; margin:0; padding:0; background:transparent; overflow:hidden; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial; color:var(--text); }
+
+    /* Layout */
+    #app { position:relative; width:100vw; height:100vh; }
+    #zones { position:absolute; inset:auto 0 0 0; display:grid; grid-template-columns: repeat(5, 1fr); gap:12px; padding:12px; z-index:5; }
+    .zone { position:relative; height:28vh; min-height:140px; border-radius:16px; overflow:hidden; box-shadow:var(--shadow); background:linear-gradient(180deg, #1b2430 0%, #0e141b 100%); border:1px solid rgba(255,255,255,.08); }
+    .zone .img { position:absolute; inset:0; background-size:cover; background-position:center; filter:contrast(1.1) brightness(.8) saturate(1.05); opacity:.5; }
+    .zone .scrim { position:absolute; inset:0; background:linear-gradient(to top, rgba(0,0,0,.65), rgba(0,0,0,.15)); }
+    .zone .meta { position:absolute; left:0; right:0; bottom:0; padding:10px 12px; display:flex; align-items:center; justify-content:space-between; gap:8px; }
+    .zone .name { font-weight:700; font-size:clamp(12px, 1.6vw, 18px); text-shadow:0 2px 6px rgba(0,0,0,.55); }
+    .zone .count { font-weight:800; font-size:clamp(14px, 2.2vw, 24px); color:var(--accent); text-shadow:0 2px 6px rgba(0,0,0,.55); }
+
+    #hud { position:absolute; left:12px; top:12px; display:flex; gap:10px; z-index:6; }
+    .pill { background:var(--panel); backdrop-filter: blur(8px); border:1px solid rgba(255,255,255,.08); border-radius:999px; padding:8px 12px; font-weight:700; font-size:14px; color:var(--text); box-shadow:var(--shadow); }
+
+    #winnerBanner { position:absolute; inset:0; display:none; align-items:center; justify-content:center; z-index:20; pointer-events:none; }
+    #winnerCard { background:var(--panel); border:1px solid rgba(255,255,255,.1); backdrop-filter: blur(10px); border-radius:20px; padding:24px 28px; box-shadow:0 18px 60px rgba(0,0,0,.5); text-align:center; max-width:min(92vw, 680px); }
+    #winnerCard h1 { margin:0 0 10px; font-size:clamp(22px,3.4vw,40px); letter-spacing:.4px; }
+    #winnerCard p { margin:0; color:var(--muted); font-weight:600; font-size:clamp(12px,1.6vw,16px); }
+    #winnerMap { margin-top:14px; font-weight:900; font-size:clamp(28px,4.2vw,56px); color:var(--win); text-shadow:0 6px 22px rgba(0,0,0,.45); }
+
+    #canvas { position:absolute; inset:0; z-index:3; }
+
+    /* Debug panel (hidden by default; enable with ?demo=1) */
+    #debug { position:absolute; right:12px; top:12px; display:none; flex-direction:column; gap:8px; background:var(--panel); border:1px solid rgba(255,255,255,.08); padding:10px; border-radius:12px; z-index:50; }
+    #debug button, #debug input, #debug select { background:var(--panel-opaque); color:var(--text); border:1px solid rgba(255,255,255,.1); padding:8px 10px; border-radius:10px; font-weight:700; }
+    #debug label { font-size:12px; color:var(--muted); }
+
+    .pulse { animation: pulse 1.8s ease-in-out infinite; }
+    @keyframes pulse { 0%{ transform:scale(1); } 50% { transform:scale(1.03); } 100% { transform:scale(1); } }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <canvas id="canvas"></canvas>
+
+    <div id="hud">
+      <div class="pill" id="roundPill">Round Active</div>
+      <div class="pill" id="timerPill">Waiting…</div>
+    </div>
+
+    <div id="zones"></div>
+
+    <div id="winnerBanner">
+      <div id="winnerCard" class="pulse">
+        <h1>Next Map</h1>
+        <div id="winnerMap">—</div>
+        <p id="winnerDetail"></p>
+      </div>
+    </div>
+
+    <div id="debug">
+      <strong>Debug</strong>
+      <button id="dbgAdd">Add Jump</button>
+      <label>Username <input id="dbgUser" value="Viewer123" /></label>
+      <label>Avatar URL <input id="dbgAvatar" placeholder="(optional)" /></label>
+      <label>Platform
+        <select id="dbgPlatform">
+          <option value="twitch">twitch</option>
+          <option value="youtube">youtube</option>
+          <option value="kick">kick</option>
+        </select>
+      </label>
+      <label>Connect WS <input id="dbgWs" placeholder="ws://localhost:…" /></label>
+      <button id="dbgConnect">Connect</button>
+    </div>
+  </div>
+
+  <script>
+  /*************************
+   * CONFIG (editable)
+   *************************/
+  const CONFIG = {
+    zoneCount: 5,
+    gameTimeoutSec: 60,       // time after last jumper lands
+    resultDisplaySec: 15,     // winner banner display time
+    preventRepeat: 2,         // exclude last N winners from next zone set (0-5)
+    landChance: 0.20,         // equal weight across zones
+    canvasScale: 1,
+    useLocalStorage: true,    // remember previous winners between reloads
+    wsUrl: null,              // optional: WebSocket server for Streamer.bot events
+    wsProtocol: 'json',       // 'json' expects {type:"jump", username, avatarUrl, platform}
+    maps: [                   // sample Phasmophobia maps (edit as needed)
+      { name: 'Tanglewood Drive', image: 'https://static.wikia.nocookie.net/phasmophobia/images/a/a4/Tanglewood_Front.png/revision/latest/scale-to-width-down/1000?cb=20240112125825' },
+      { name: 'Edgefield Road', image: 'https://static.wikia.nocookie.net/phasmophobia/images/8/80/Edgefield_first_floor_hallway.png/revision/latest/scale-to-width-down/1000?cb=20240112130531' },
+      { name: 'Ridgeview Court', image: 'https://static.wikia.nocookie.net/phasmophobia/images/1/1e/Ridgeview_living_room.png/revision/latest/scale-to-width-down/1000?cb=20240112130102' },
+      { name: 'Willow Street', image: 'https://static.wikia.nocookie.net/phasmophobia/images/0/0c/Willow_new.png/revision/latest/scale-to-width-down/1000?cb=20240112130341' },
+      { name: 'Grafton Farmhouse', image: 'https://static.wikia.nocookie.net/phasmophobia/images/1/1c/Grafton_farmhouse_entrance_brightened.webp/revision/latest/scale-to-width-down/1000?cb=20250812232937' },
+      { name: 'Bleasdale Farmhouse', image: 'https://static.wikia.nocookie.net/phasmophobia/images/a/a6/Bleasdalereworked.png/revision/latest/scale-to-width-down/1000?cb=20250313110653' },
+      { name: 'Brownstone High School', image: 'https://static.wikia.nocookie.net/phasmophobia/images/a/a5/High_school_updated2.png/revision/latest/scale-to-width-down/1000?cb=20240112131538' },
+      { name: 'Maple Lodge Campsite', image: 'https://static.wikia.nocookie.net/phasmophobia/images/9/9f/Maple-rework-main-shot.png/revision/latest/scale-to-width-down/1000?cb=20240112125636' },
+      { name: 'Point Hope', image: 'https://static.wikia.nocookie.net/phasmophobia/images/0/05/Phope_sunrise.jpg/revision/latest/scale-to-width-down/1000?cb=20240625133229' },
+      { name: 'Sunny Meadows', image: 'https://static.wikia.nocookie.net/phasmophobia/images/1/14/Sunny_Meadows_Cursed_Possessions.png/revision/latest/scale-to-width-down/1000?cb=20231212030853' },
+      { name: 'Prison', image: 'https://static.wikia.nocookie.net/phasmophobia/images/8/87/Prison_entrance.png/revision/latest/scale-to-width-down/1000?cb=20240112131231' },
+      { name: 'Camp Woodwind', image: 'https://static.wikia.nocookie.net/phasmophobia/images/7/7b/Camp_woodwind.png/revision/latest/scale-to-width-down/1000?cb=20240112131010' },
+      { name: 'Sunny Meadows (Restricted)', image: 'https://static.wikia.nocookie.net/phasmophobia/images/1/14/Sunny_Meadows_Cursed_Possessions.png/revision/latest/scale-to-width-down/1000?cb=20231212030853' }
+    ]
+  };
+
+  /*************************
+   * URL param overrides
+   *************************/
+  const params = new URLSearchParams(location.search);
+  if (params.has('preventRepeat')) CONFIG.preventRepeat = Math.max(0, Math.min(5, +params.get('preventRepeat')||0));
+  if (params.has('timeout')) CONFIG.gameTimeoutSec = Math.max(5, +params.get('timeout')||60);
+  if (params.has('result')) CONFIG.resultDisplaySec = Math.max(3, +params.get('result')||15);
+  if (params.has('ws')) CONFIG.wsUrl = params.get('ws');
+  const DEMO = params.get('demo') === '1';
+
+  /*************************
+   * Utilities
+   *************************/
+  const rand = (min, max) => Math.random() * (max - min) + min;
+  const choice = arr => arr[Math.floor(Math.random() * arr.length)] || null;
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const now = () => performance.now();
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  const memoryKey = 'phasmo_jump_last_winners_v1';
+  function loadLastWinners(){
+    if (!CONFIG.useLocalStorage) return [];
+    try { return JSON.parse(localStorage.getItem(memoryKey) || '[]'); } catch { return []; }
+  }
+  function saveWinner(mapName){
+    if (!CONFIG.useLocalStorage) return;
+    const arr = loadLastWinners();
+    arr.unshift(mapName);
+    while (arr.length > 5) arr.pop();
+    localStorage.setItem(memoryKey, JSON.stringify(arr));
+  }
+
+  /*************************
+   * Game State
+   *************************/
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+  const zonesEl = document.getElementById('zones');
+  const timerPill = document.getElementById('timerPill');
+  const roundPill = document.getElementById('roundPill');
+  const winnerBanner = document.getElementById('winnerBanner');
+  const winnerMapEl = document.getElementById('winnerMap');
+  const winnerDetailEl = document.getElementById('winnerDetail');
+
+  let W = canvas.width = Math.floor(window.innerWidth * CONFIG.canvasScale);
+  let H = canvas.height = Math.floor(window.innerHeight * CONFIG.canvasScale);
+  let dpr = window.devicePixelRatio || 1;
+  canvas.width = W * dpr; canvas.height = H * dpr; canvas.style.width = W+'px'; canvas.style.height = H+'px'; ctx.setTransform(dpr,0,0,dpr,0,0);
+
+  window.addEventListener('resize', () => {
+    W = Math.floor(window.innerWidth * CONFIG.canvasScale);
+    H = Math.floor(window.innerHeight * CONFIG.canvasScale);
+    canvas.width = W * dpr; canvas.height = H * dpr; canvas.style.width = W+'px'; canvas.style.height = H+'px'; ctx.setTransform(dpr,0,0,dpr,0,0);
+    layoutZones();
+  });
+
+  const state = {
+    active: false,
+    avatars: [],
+    zones: [],        // {name, image, rect, count}
+    lastJumpAt: 0,
+    lastLandedAt: 0,
+    endTimerId: null,
+    winnerTimerId: null,
+    avatarId: 1,
+    roundStartAt: 0
+  };
+
+  /*************************
+   * Zones & Maps
+   *************************/
+  function pickZones(){
+    const last = loadLastWinners();
+    const candidates = CONFIG.maps.filter(m => !last.slice(0, CONFIG.preventRepeat).includes(m.name));
+    const pool = candidates.length >= CONFIG.zoneCount ? candidates : CONFIG.maps;
+    const chosen = [];
+    const used = new Set();
+    while (chosen.length < CONFIG.zoneCount && pool.length){
+      const m = choice(pool);
+      if (!used.has(m.name)) { used.add(m.name); chosen.push(m); }
+    }
+    return chosen;
+  }
+
+  function layoutZones(){
+    zonesEl.innerHTML = '';
+    state.zones = [];
+    const maps = pickZones();
+    maps.forEach((m, i) => {
+      const card = document.createElement('div');
+      card.className = 'zone';
+      card.dataset.index = String(i);
+      const img = document.createElement('div');
+      img.className = 'img';
+      img.style.backgroundImage = m.image ? `url(${m.image})` : placeholderImageCSS(i);
+      const scrim = document.createElement('div'); scrim.className = 'scrim';
+      const meta = document.createElement('div'); meta.className = 'meta';
+      const name = document.createElement('div'); name.className = 'name'; name.textContent = m.name;
+      const count = document.createElement('div'); count.className = 'count'; count.textContent = '0';
+      meta.append(name, count);
+      card.append(img, scrim, meta);
+      zonesEl.append(card);
+      const rect = () => card.getBoundingClientRect();
+      state.zones.push({ name: m.name, image: m.image, el: card, countEl: count, rect, count: 0 });
+    });
+  }
+
+  function placeholderImageCSS(seed){
+    // pretty gradient placeholder when no image is provided
+    const a = ['#213547','#0ea5e9','#22d3ee','#34d399','#a78bfa','#f472b6'];
+    const b = ['#0b1220','#082f49','#134e4a','#052e1b','#1e1b4b','#3b0a2a'];
+    return `linear-gradient(135deg, ${a[seed%a.length]}, ${b[seed%b.length]})`;
+  }
+
+  /*************************
+   * Avatar Physics
+   *************************/
+  class Avatar {
+    constructor({username, avatarUrl, platform, zoneIndex}){
+      this.id = state.avatarId++;
+      this.username = username || 'Viewer';
+      this.platform = platform || 'twitch';
+      this.zoneIndex = zoneIndex; // target zone
+      this.size = 48; // avatar square
+      this.x = rand(0, W - this.size);
+      this.y = -this.size - rand(10, 200);
+      this.vx = rand(-2, 2);                 // horizontal drift
+      this.vy = rand(2.2, 6.0);              // downward speed
+      this.landed = false;
+      this.avatarUrl = avatarUrl || '';
+      this.parachuteOpen = true;
+      this.targetY = computeZoneLandingY(zoneIndex) - this.size - rand(0, 18);
+      this.image = null;
+      this.initials = makeInitials(this.username);
+      this.loadImage();
+    }
+    loadImage(){
+      if (!this.avatarUrl) return; 
+      const img = new Image(); img.crossOrigin = 'anonymous';
+      img.onload = () => this.image = img;
+      img.onerror = () => this.image = null;
+      img.src = this.avatarUrl;
+    }
+    update(dt){
+      if (this.landed) return;
+      // integrate velocity
+      this.x += this.vx * dt; 
+      this.y += this.vy * dt;
+
+      // bounce off left/right
+      if (this.x <= 0) { this.x = 0; this.vx = Math.abs(this.vx); }
+      if (this.x + this.size >= W) { this.x = W - this.size; this.vx = -Math.abs(this.vx); }
+
+      // landed?
+      if (this.y + this.size >= this.targetY) {
+        this.y = this.targetY - this.size;
+        this.landed = true; this.parachuteOpen = false;
+        onAvatarLanded(this);
+      }
+    }
+    draw(ctx){
+      // parachute
+      if (this.parachuteOpen) drawParachute(ctx, this.x + this.size/2, this.y + 4, this.size);
+
+      // avatar circle
+      ctx.save();
+      const r = this.size/2; const cx = this.x + r; const cy = this.y + r;
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2);
+      ctx.closePath(); ctx.fillStyle = '#0d1721'; ctx.fill();
+      ctx.clip();
+      if (this.image) {
+        ctx.drawImage(this.image, this.x, this.y, this.size, this.size);
+      } else {
+        // fallback initials with gradient
+        const grad = ctx.createLinearGradient(this.x, this.y, this.x+this.size, this.y+this.size);
+        grad.addColorStop(0, '#2dd4bf'); grad.addColorStop(1, '#60a5fa');
+        ctx.fillStyle = grad; ctx.fillRect(this.x, this.y, this.size, this.size);
+        ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.fillRect(this.x, this.y+this.size-18, this.size, 18);
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 16px system-ui, sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle';
+        ctx.fillText(this.initials, cx, cy);
+      }
+      ctx.restore();
+
+      // username label (optional)
+      ctx.save();
+      ctx.font = 'bold 12px system-ui, sans-serif';
+      ctx.textAlign='center'; ctx.textBaseline='top';
+      ctx.fillStyle = 'rgba(0,0,0,.6)';
+      ctx.fillText(this.username, this.x + this.size/2, this.y + this.size + 6);
+      ctx.fillStyle = '#e5f0ff';
+      ctx.fillText(this.username, this.x + this.size/2, this.y + this.size + 5);
+      ctx.restore();
+    }
+  }
+
+  function drawParachute(ctx, cx, y, size){
+    const w = size * 1.4; const h = size * 0.8; const x = cx - w/2;
+    ctx.save();
+    // canopy
+    const grad = ctx.createLinearGradient(x, y, x+w, y);
+    grad.addColorStop(0, '#7bd6ff'); grad.addColorStop(1, '#9ef7c1');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(x, y+h*0.6);
+    ctx.quadraticCurveTo(x+w/2, y-h*0.6, x+w, y+h*0.6);
+    ctx.closePath(); ctx.fill();
+    // lines
+    ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(x+w*0.2, y+h*0.6); ctx.lineTo(cx- size*0.22, y+size*0.9); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x+w*0.8, y+h*0.6); ctx.lineTo(cx+ size*0.22, y+size*0.9); ctx.stroke();
+    ctx.restore();
+  }
+
+  function makeInitials(name){
+    const parts = String(name||'V').trim().split(/\s+/); 
+    const first = parts[0]?.[0]||'V'; const last = parts[1]?.[0]||''; 
+    return (first+last).toUpperCase();
+  }
+
+  function computeZoneLandingY(zoneIndex){
+    // land near the top of the zone card (inside padding)
+    const zr = state.zones[zoneIndex]?.rect?.();
+    if (!zr) return H - 120; // fallback
+    return zr.top + window.scrollY + 28; // a bit inside the zone
+  }
+
+  function onAvatarLanded(avatar){
+    state.lastLandedAt = now();
+    const z = state.zones[avatar.zoneIndex];
+    if (z){
+      z.count += 1; z.countEl.textContent = String(z.count);
+      pulseElement(z.countEl);
+    }
+    scheduleRoundEnd();
+  }
+
+  function pulseElement(el){
+    el.style.transform = 'scale(1.18)';
+    el.style.transition = 'transform .18s ease-out';
+    setTimeout(() => { el.style.transform = 'scale(1)'; }, 180);
+  }
+
+  /*************************
+   * Round Control
+   *************************/
+  function startRoundIfNeeded(){
+    if (state.active) return;
+    state.active = true;
+    state.roundStartAt = now();
+    roundPill.textContent = 'Round Active';
+    layoutZones();
+  }
+
+  function scheduleRoundEnd(){
+    clearTimeout(state.endTimerId);
+    state.endTimerId = setTimeout(endRound, CONFIG.gameTimeoutSec * 1000);
+    updateTimerPill();
+  }
+
+  function updateTimerPill(){
+    let remaining = CONFIG.gameTimeoutSec;
+    const tick = () => {
+      if (!state.endTimerId) return; // no active end timer
+      remaining = Math.max(0, remaining - 1);
+      timerPill.textContent = remaining ? `Ending in ${remaining}s` : 'Ending…';
+    };
+    clearInterval(updateTimerPill._id);
+    updateTimerPill._id = setInterval(tick, 1000);
+  }
+
+  async function endRound(){
+    clearTimeout(state.endTimerId); state.endTimerId = null;
+    clearInterval(updateTimerPill._id);
+    timerPill.textContent = 'Scoring…';
+    const winner = pickWinner();
+    showWinner(winner);
+    saveWinner(winner.name);
+    await sleep(CONFIG.resultDisplaySec * 1000);
+    hideWinner();
+    resetRound();
+  }
+
+  function resetRound(){
+    state.active = false;
+    state.avatars = [];
+    state.zones = [];
+    zonesEl.innerHTML = '';
+    ctx.clearRect(0,0,W,H);
+    roundPill.textContent = 'Waiting for !jump';
+    timerPill.textContent = 'Waiting…';
+  }
+
+  function pickWinner(){
+    let top = -1; let winners = [];
+    state.zones.forEach(z => {
+      if (z.count > top){ top = z.count; winners = [z]; }
+      else if (z.count === top){ winners.push(z); }
+    });
+    const w = top <= 0 ? choice(state.zones) : choice(winners);
+    return { name: w?.name || '—', count: w?.count || 0 };
+  }
+
+  function showWinner({name, count}){
+    winnerMapEl.textContent = name;
+    winnerDetailEl.textContent = `Landed by ${count} viewer${count===1?'':'s'}`;
+    winnerBanner.style.display = 'flex';
+  }
+  function hideWinner(){ winnerBanner.style.display = 'none'; }
+
+  /*************************
+   * Spawning
+   *************************/
+  function spawnJump({username, avatarUrl, platform}){
+    startRoundIfNeeded();
+    state.lastJumpAt = now();
+
+    // assign zone by equal 20% chance
+    const zoneIndex = Math.floor(Math.random() * CONFIG.zoneCount);
+
+    const av = new Avatar({ username, avatarUrl, platform, zoneIndex });
+    // jitter landing X to spread inside zone
+    const zr = state.zones[zoneIndex]?.rect?.();
+    if (zr){
+      const left = Math.max(6, zr.left + 8);
+      const right = Math.min(W - av.size - 6, zr.right - 8);
+      av.x = clamp(rand(left, right), 0, W - av.size);
+      av.targetY = computeZoneLandingY(zoneIndex) - rand(0, 8);
+    }
+    state.avatars.push(av);
+  }
+
+  /*************************
+   * Render Loop
+   *************************/
+  let lastT = now();
+  function frame(){
+    const t = now();
+    const dt = clamp((t - lastT) / 16.6667, 0.5, 2.0); // normalize to ~60fps units
+    lastT = t;
+
+    ctx.clearRect(0,0,W,H);
+
+    // update & draw avatars
+    for (const a of state.avatars){ a.update(dt); a.draw(ctx); }
+
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  /*************************
+   * Streamer.bot / WebSocket input
+   *************************/
+  let ws = null;
+  function connectWS(url){
+    if (!url) return;
+    try {
+      ws = new WebSocket(url);
+      ws.onopen = () => console.log('[Jump Overlay] WS connected');
+      ws.onclose = () => console.log('[Jump Overlay] WS closed');
+      ws.onerror = (e) => console.warn('[Jump Overlay] WS error', e);
+      ws.onmessage = (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          if (data && (data.type === 'jump' || data.command === '!jump')){
+            const username = data.username || data.user || 'Viewer';
+            const avatarUrl = data.avatarUrl || data.avatar || '';
+            const platform = data.platform || 'twitch';
+            spawnJump({ username, avatarUrl, platform });
+          }
+        } catch (e){ /* ignore non-JSON */ }
+      };
+    } catch (e){ console.error('WS connect failed', e); }
+  }
+
+  // Optionally receive jumps via postMessage for StreamElements Custom Widgets
+  window.addEventListener('message', (event) => {
+    const data = event?.data;
+    if (!data) return;
+    if (data.type === 'jump' || data.command === '!jump'){
+      spawnJump({ username: data.username, avatarUrl: data.avatarUrl, platform: data.platform });
+    }
+  });
+
+  /*************************
+   * Debug & Boot
+   *************************/
+  function boot(){
+    layoutZones();
+    roundPill.textContent = 'Waiting for !jump';
+
+    if (DEMO){
+      const dbg = document.getElementById('debug');
+      dbg.style.display = 'flex';
+      document.getElementById('dbgAdd').onclick = () => {
+        const username = document.getElementById('dbgUser').value || 'Viewer123';
+        const avatarUrl = document.getElementById('dbgAvatar').value || '';
+        const platform = document.getElementById('dbgPlatform').value || 'twitch';
+        spawnJump({ username, avatarUrl, platform });
+      };
+      document.getElementById('dbgConnect').onclick = () => {
+        const url = document.getElementById('dbgWs').value.trim();
+        if (url) connectWS(url);
+      };
+    }
+
+    if (CONFIG.wsUrl) connectWS(CONFIG.wsUrl);
+  }
+
+  boot();
+
+  // Keyboard quick test: press "J" to spawn a random jump
+  window.addEventListener('keydown', (e) => {
+    if (e.key.toLowerCase() === 'j'){
+      spawnJump({ username: 'Guest' + Math.floor(Math.random()*999), avatarUrl: '', platform: 'twitch' });
+    }
+  });
+
+  </script>
+</body>
+</html>
